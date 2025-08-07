@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Fake Day Trading Game</title>
+<style>
+  body {
+    margin: 0; padding: 20px;
+    background-color: #121212;
+    color: white;
+    font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+  }
+  button {
+    cursor: pointer;
+  }
+  input[type=number] {
+    padding: 8px;
+    border-radius: 6px;
+    border: none;
+    width: 150px;
+    font-size: 16px;
+  }
+  .btn-green {
+    background-color: #22bb22;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    padding: 10px 20px;
+    margin-right: 10px;
+  }
+  .btn-red {
+    background-color: #bb2222;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    padding: 10px 20px;
+  }
+  .btn-back {
+    background-color: #444;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 16px;
+    color: white;
+    margin-bottom: 10px;
+  }
+  #asset-selection > div {
+    cursor: pointer;
+    border: 2px solid white;
+    border-radius: 12px;
+    padding: 20px;
+    width: 180px;
+    text-align: center;
+    margin-right: 20px;
+    background-color: #222;
+    display: inline-block;
+  }
+  #positions .position {
+    background-color: #222;
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  #positions .profit {
+    color: lime;
+  }
+  #positions .loss {
+    color: red;
+  }
+  #loss-screen {
+    position: fixed;
+    top:0; left:0; right:0; bottom:0;
+    background: #330000;
+    color: white;
+    font-size: 24px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+  }
+</style>
+</head>
+<body>
+
+<div id="loss-screen" style="display:none;">
+  <div>You went into debt! Game Over.</div>
+  <button id="retry-btn" style="margin-top:20px; padding:10px 20px; font-size:20px; border-radius:6px; background:#ff4444; border:none; color:white;">Retry?</button>
+</div>
+
+<div id="asset-selection">
+  <h1>Choose Asset to Trade</h1>
+  <div id="assets-container"></div>
+  <div style="margin-top:40px;">Wallet Balance: $<span id="wallet-balance">5000.00</span></div>
+  <div style="margin-top:20px; font-size:14px; color:#888;">(You can trade fractional amounts, buy long or short!)</div>
+</div>
+
+<div id="trading-screen" style="display:none;">
+  <button class="btn-back" id="back-btn">← Back</button>
+  <h1 id="asset-title"></h1>
+  <canvas id="price-chart" width="600" height="200" style="background:#111; border-radius:8px;"></canvas>
+  <div style="margin-top:20px;">
+    <strong>Current Price: $<span id="current-price">0.00</span></strong>
+  </div>
+  <div style="margin-top:20px;">
+    <input id="trade-amount" type="number" min="0" step="0.01" placeholder="Amount to invest" />
+    <div id="error-msg" style="color:red; font-weight:bold; margin-top:5px;"></div>
+    <div style="margin-top:10px;">
+      <button class="btn-green" id="buy-long-btn">Buy Long</button>
+      <button class="btn-red" id="buy-short-btn">Buy Short</button>
+    </div>
+  </div>
+
+  <div id="positions" style="margin-top:30px;">
+    <h2>Your Positions</h2>
+    <div id="positions-list">No open positions</div>
+  </div>
+
+  <div style="margin-top:40px; font-size:18px;">
+    <strong>Wallet:</strong> $<span id="wallet-amount">0.00</span>
+  </div>
+  <div style="margin-top:10px; font-size:14px; color:#666;">
+    Total Value (Wallet + Positions): $<span id="total-value">0.00</span>
+  </div>
+</div>
+
+<script>
+(() => {
+  const ASSETS = {
+    BTC: { name: "Bitcoin", symbol: "BTC", initialPrice: 29000 },
+    NFLX: { name: "Netflix", symbol: "NFLX", initialPrice: 380 },
+    NVDA: { name: "Nvidia", symbol: "NVDA", initialPrice: 420 },
+  };
+
+  let wallet = 5000;
+  let positions = []; // {id, asset, type, invested, entryPrice}
+  let selectedAsset = null;
+  let priceData = {
+    BTC: [ASSETS.BTC.initialPrice],
+    NFLX: [ASSETS.NFLX.initialPrice],
+    NVDA: [ASSETS.NVDA.initialPrice],
+  };
+
+  const walletBalanceSpan = document.getElementById("wallet-balance");
+  const walletAmountSpan = document.getElementById("wallet-amount");
+  const totalValueSpan = document.getElementById("total-value");
+  const assetsContainer = document.getElementById("assets-container");
+  const assetSelectionDiv = document.getElementById("asset-selection");
+  const tradingScreenDiv = document.getElementById("trading-screen");
+  const assetTitle = document.getElementById("asset-title");
+  const currentPriceSpan = document.getElementById("current-price");
+  const tradeAmountInput = document.getElementById("trade-amount");
+  const errorMsgDiv = document.getElementById("error-msg");
+  const positionsListDiv = document.getElementById("positions-list");
+  const backBtn = document.getElementById("back-btn");
+  const buyLongBtn = document.getElementById("buy-long-btn");
+  const buyShortBtn = document.getElementById("buy-short-btn");
+  const lossScreen = document.getElementById("loss-screen");
+  const retryBtn = document.getElementById("retry-btn");
+
+  const canvas = document.getElementById("price-chart");
+  const ctx = canvas.getContext("2d");
+  const width = canvas.width;
+  const height = canvas.height;
+  const padding = 40;
+
+  // Utility: percent change from initial price
+  function calcPercentChange(initial, current) {
+    return ((current - initial) / initial) * 100;
+  }
+
+  // Initialize asset selection UI
+  function initAssetSelection() {
+    assetsContainer.innerHTML = "";
+    for (const key in ASSETS) {
+      const asset = ASSETS[key];
+      const div = document.createElement("div");
+      div.innerHTML = `<h2>${asset.name}</h2>
+        <div style="font-size:28px; font-weight:bold; margin-top:10px;">$${priceData[key][priceData[key].length-1].toFixed(2)}</div>
+        <div style="font-size:14px; color:#aaa;">${key}</div>`;
+      div.addEventListener("click", () => {
+        selectedAsset = key;
+        showTradingScreen();
+      });
+      assetsContainer.appendChild(div);
+    }
+    walletBalanceSpan.textContent = wallet.toFixed(2);
+  }
+
+  // Draw price chart
+  function drawChart() {
+    ctx.clearRect(0, 0, width, height);
+
+    const data = priceData[selectedAsset];
+    if (!data || data.length < 2) return;
+
+    // Min/max price
+    const minPrice = Math.min(...data);
+    const maxPrice = Math.max(...data);
+    const range = maxPrice - minPrice || 1;
+
+    function scaleX(i) {
+      return padding + (i / (data.length - 1)) * (width - 2 * padding);
+    }
+    function scaleY(price) {
+      return height - padding - ((price - minPrice) / range) * (height - 2 * padding);
+    }
+
+    // Calculate percent change for color
+    const initialPrice = ASSETS[selectedAsset].initialPrice;
+    const currentPrice = data[data.length - 1];
+    const pctChange = calcPercentChange(initialPrice, currentPrice);
+
+    let lineColor = "white";
+    if (pctChange > 0) lineColor = "lime";
+    else if (pctChange < 0) lineColor = "red";
+
+    // Draw axes
+    ctx.strokeStyle = "#888";
+    ctx.lineWidth = 1;
+    // X axis
+    ctx.beginPath();
+    ctx.moveTo(padding, height - padding);
+    ctx.lineTo(width - padding, height - padding);
+    ctx.stroke();
+    // Y axis
+    ctx.beginPath();
+    ctx.moveTo(padding, padding);
+    ctx.lineTo(padding, height - padding);
+    ctx.stroke();
+
+    // Draw line
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    data.forEach((price, i) => {
+      const x = scaleX(i);
+      const y = scaleY(price);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+
+    // Percent change text on right
+    ctx.fillStyle = lineColor;
+    ctx.font = "bold 14px Arial";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(pctChange.toFixed(2) + "%", width - padding + 5, scaleY(currentPrice));
+
+    // Price labels on left
+    ctx.fillStyle = "white";
+    ctx.font = "12px Arial";
+    ctx.textAlign = "left";
+    ctx.fillText(minPrice.toFixed(2), 5, scaleY(minPrice));
+    ctx.fillText(maxPrice.toFixed(2), 5, scaleY(maxPrice));
+  }
+
+  // Update prices randomly every 1.2 seconds
+  setInterval(() => {
+    for (const key in priceData) {
+      const arr = priceData[key];
+      const lastPrice = arr[arr.length - 1];
+      const changePercent = parseFloat(
+        ((Math.random() * 9 + 1) * (Math.random() > 0.5 ? 1 : -1)).toFixed(2)
+      );
+      const newPrice = parseFloat((lastPrice * (1 + changePercent / 100)).toFixed(2));
+      arr.push(newPrice);
+      if (arr.length > 100) arr.shift();
+    }
+    // Update UI if trading screen active
+    if (selectedAsset) {
+      currentPriceSpan.textContent = priceData[selectedAsset][priceData[selectedAsset].length - 1].toFixed(2);
+      drawChart();
+      updatePositionsUI();
+      updateWalletUI();
+      checkLoss();
+    } else {
+      // Update prices on asset selection
+      initAssetSelection();
+    }
+  }, 1200);
+
+  // Show trading screen UI
+  function showTradingScreen() {
+    assetSelectionDiv.style.display = "none";
+    tradingScreenDiv.style.display = "block";
+    assetTitle.textContent = `Trading ${ASSETS[selectedAsset].name} (${selectedAsset})`;
+    tradeAmountInput.value = "";
+    errorMsgDiv.textContent = "";
+    currentPriceSpan.textContent = priceData[selectedAsset][priceData[selectedAsset].length - 1].toFixed(2);
+    drawChart();
+    updatePositionsUI();
+    updateWalletUI();
+  }
+
+  // Show asset selection UI
+  function showAssetSelection() {
+    selectedAsset = null;
+    assetSelectionDiv.style.display = "block";
+    tradingScreenDiv.style.display = "none";
+    initAssetSelection();
+  }
+
+  // Buy position
+  function buyPosition(type) {
+    errorMsgDiv.textContent = "";
+    let amount = parseFloat(tradeAmountInput.value);
+    if (isNaN(amount) || amount <= 0) {
+      errorMsgDiv.textContent = "Enter a valid amount to trade.";
+      return;
+    }
+    if (amount > wallet) {
+      errorMsgDiv.textContent = "Insufficient funds.";
+      return;
+    }
+    const currentPrice = priceData[selectedAsset][priceData[selectedAsset].length - 1];
+    positions.push({
+      id: Date.now() + Math.random(),
+      asset: selectedAsset,
+      type,
+      invested: amount,
+      entryPrice: currentPrice,
+    });
+    wallet -= amount;
+    tradeAmountInput.value = "";
+    updateWalletUI();
+    updatePositionsUI();
+    checkLoss();
+  }
+
+  // Sell position by id
+  function sellPosition(id) {
+    const index = positions.findIndex((p) => p.id === id);
+    if (index === -1) return;
+    const pos = positions[index];
+    const currentPrice = priceData[pos.asset][priceData[pos.asset].length - 1];
+    const entry = pos.entryPrice;
+    const invested = pos.invested;
+    let pl = 0;
+    if (pos.type === "long") {
+      pl = ((currentPrice - entry) / entry) * invested;
+    } else {
+      pl = ((entry - currentPrice) / entry) * invested;
+    }
+    wallet += invested + pl;
+    positions.splice(index, 1);
+    updateWalletUI();
+    updatePositionsUI();
+    checkLoss();
+  }
+
+  // Update wallet UI elements
+  function updateWalletUI() {
+    walletBalanceSpan.textContent = wallet.toFixed(2);
+    walletAmountSpan.textContent = wallet.toFixed(2);
+
+    const totalPL = positions.reduce((acc, pos) => {
+      const currentPrice = priceData[pos.asset][priceData[pos.asset].length - 1];
+      const entry = pos.entryPrice;
+      const invested = pos.invested;
+      let pl = 0;
+      if (pos.type === "long") {
+        pl = ((currentPrice - entry) / entry) * invested;
+      } else {
+        pl = ((entry - currentPrice) / entry) * invested;
+      }
+      return acc + pl;
+    }, 0);
+    totalValueSpan.textContent = (wallet + totalPL).toFixed(2);
+  }
+
+  // Update positions UI for selected asset
+  function updatePositionsUI() {
+    const filtered = positions.filter((p) => p.asset === selectedAsset);
+    if (filtered.length === 0) {
+      positionsListDiv.textContent = "No open positions";
+      return;
+    }
+    positionsListDiv.innerHTML = "";
+    filtered.forEach((pos) => {
+      const currentPrice = priceData[pos.asset][priceData[pos.asset].length - 1];
+      const entry = pos.entryPrice;
+      const invested = pos.invested;
+      const pctPL = pos.type === "long"
+        ? ((currentPrice - entry) / entry) * 100
+        : ((entry - currentPrice) / entry) * 100;
+      const pl = ((pctPL / 100) * invested).toFixed(2);
+
+      const div = document.createElement("div");
+      div.className = "position";
+
+      const textDiv = document.createElement("div");
+      textDiv.innerHTML = `<strong>${pos.type.toUpperCase()}</strong> $${invested.toFixed(2)} @ $${entry.toFixed(2)} | P/L: $${pl} (${pctPL.toFixed(2)}%)`;
+      textDiv.style.color = pl >= 0 ? "lime" : "red";
+
+      const sellBtn = document.createElement("button");
+      sellBtn.textContent = "Sell";
+      sellBtn.style.backgroundColor = "#555";
+      sellBtn.style.border = "none";
+      sellBtn.style.borderRadius = "6px";
+      sellBtn.style.color = "white";
+      sellBtn.style.cursor = "pointer";
+      sellBtn.style.padding = "6px 12px";
+      sellBtn.onclick = () => sellPosition(pos.id);
+
+      div.appendChild(textDiv);
+      div.appendChild(sellBtn);
+      positionsListDiv.appendChild(div);
+    });
+  }
+
+  // Check if total value < 0, show loss screen
+  function checkLoss() {
+    const totalPL = positions.reduce((acc, pos) => {
+      const currentPrice = priceData[pos.asset][priceData[pos.asset].length - 1];
+      const entry = pos.entryPrice;
+      const invested = pos.invested;
+      let pl = 0;
+      if (pos.type === "long") {
+        pl = ((currentPrice - entry) / entry) * invested;
+      } else {
+        pl = ((entry - currentPrice) / entry) * invested;
+      }
+      return acc + pl;
+    }, 0);
+    const totalValue = wallet + totalPL;
+    if (totalValue < 0) {
+      lossScreen.style.display = "flex";
+      assetSelectionDiv.style.display = "none";
+      tradingScreenDiv.style.display = "none";
+    }
+  }
+
+  // Retry game after loss
+  retryBtn.onclick = () => {
+    wallet = 5000;
+    positions = [];
+    priceData = {
+      BTC: [ASSETS.BTC.initialPrice],
+      NFLX: [ASSETS.NFLX.initialPrice],
+      NVDA: [ASSETS.NVDA.initialPrice],
+    };
+    selectedAsset = null;
+    lossScreen.style.display = "none";
+    assetSelectionDiv.style.display = "block";
+    tradingScreenDiv.style.display = "none";
+    tradeAmountInput.value = "";
+    errorMsgDiv.textContent = "";
+    initAssetSelection();
+  };
+
+  // Back button handler
+  backBtn.onclick = () => {
+    selectedAsset = null;
+    tradingScreenDiv.style.display = "none";
+    assetSelectionDiv.style.display = "block";
+    tradeAmountInput.value = "";
+    errorMsgDiv.textContent = "";
+    initAssetSelection();
+  };
+
+  buyLongBtn.onclick = () => buyPosition("long");
+  buyShortBtn.onclick = () => buyPosition("short");
+
+  // Initialize
+  initAssetSelection();
+})();
+</script>
+
+</body>
+</html>
